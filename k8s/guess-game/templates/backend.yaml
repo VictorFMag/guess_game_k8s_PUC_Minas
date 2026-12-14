@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  labels: {{- include "guess.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.backend.replicas }}
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      # A aplicação conecta-se ao banco na inicialização; aguarda o Postgres aceitar conexões
+      initContainers:
+        - name: wait-for-db
+          image: {{ .Values.postgres.image }}
+          command: ["sh", "-c", "until pg_isready -h db -p 5432; do echo aguardando banco; sleep 2; done"]
+      containers:
+        - name: backend
+          image: {{ .Values.imageRegistry }}/{{ .Values.backend.image }}:{{ .Values.backend.tag }}
+          ports:
+            - containerPort: 5000
+          env:
+            - name: FLASK_APP
+              value: run.py
+            - name: FLASK_DB_TYPE
+              value: postgres
+            - name: FLASK_DB_HOST
+              value: db
+            - name: FLASK_DB_PORT
+              value: "5432"
+            - name: FLASK_DB_USER
+              valueFrom: { secretKeyRef: { name: postgres-credentials, key: POSTGRES_USER } }
+            - name: FLASK_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: postgres-credentials, key: POSTGRES_PASSWORD } }
+            - name: FLASK_DB_NAME
+              valueFrom: { secretKeyRef: { name: postgres-credentials, key: POSTGRES_DB } }
+          readinessProbe:
+            httpGet: { path: /health, port: 5000 }
+            periodSeconds: 5
+          # Reutiliza o healthcheck do Compose: em caso de perda da conexão com o banco,
+          # o contêiner é reiniciado e estabelece uma nova conexão.
+          livenessProbe:
+            exec:
+              command: ["python", "/app/healthcheck.py"]
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources: {{- toYaml .Values.backend.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  labels: {{- include "guess.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app: backend
+  ports:
+    - port: 5000
+      targetPort: 5000
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: backend
+  labels: {{- include "guess.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: backend
+  minReplicas: {{ .Values.backend.hpa.minReplicas }}
+  maxReplicas: {{ .Values.backend.hpa.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.backend.hpa.targetCPUUtilization }}

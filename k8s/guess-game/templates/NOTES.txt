@@ -1,0 +1,7 @@
+Guess Game instalado com sucesso.
+
+Endereço da aplicação: http://localhost:{{ .Values.frontend.service.nodePort }}
+Alternativa por port-forward: kubectl port-forward svc/frontend 8080:80  (http://localhost:8080)
+
+Monitoramento do escalonamento automático do backend:
+  kubectl get hpa backend -w

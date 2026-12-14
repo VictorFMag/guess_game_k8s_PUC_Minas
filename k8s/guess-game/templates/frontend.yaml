@@ -1,0 +1,91 @@
+# Configuração do NGINX adaptada ao Kubernetes. Substitui o arquivo presente na imagem
+# (que referencia backend1/backend2 do Compose), dispensando a reconstrução da imagem.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frontend-nginx
+  labels: {{- include "guess.labels" . | nindent 4 }}
+data:
+  default.conf: |
+    server {
+        listen 80;
+        server_name _;
+
+        # Frontend React (Single Page Application)
+        location / {
+            root /usr/share/nginx/html;
+            index index.html;
+            try_files $uri $uri/ /index.html;
+        }
+
+        # /api/create -> backend:/create ; /api/guess/<id> -> backend:/guess/<id>
+        # O balanceamento de carga entre os pods do backend é realizado pelo Service "backend".
+        location /api/ {
+            proxy_pass http://backend:5000/;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  labels: {{- include "guess.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.frontend.replicas }}
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+      annotations:
+        # Força a recriação do pod quando a configuração do NGINX é alterada
+        checksum/nginx: {{ .Files.Get "templates/frontend.yaml" | sha256sum | trunc 12 }}
+    spec:
+      # O NGINX não inicia caso não consiga resolver o nome "backend".
+      # Em um cluster recém-criado, o DNS (CoreDNS) pode levar alguns segundos para ficar disponível.
+      initContainers:
+        - name: wait-for-backend-dns
+          image: busybox:1.36
+          command: ["sh", "-c", "until nslookup backend.{{ .Release.Namespace }}.svc.cluster.local; do echo aguardando resolucao DNS do backend; sleep 2; done"]
+      containers:
+        - name: frontend
+          image: {{ .Values.imageRegistry }}/{{ .Values.frontend.image }}:{{ .Values.frontend.tag }}
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+          readinessProbe:
+            httpGet: { path: /, port: 80 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /, port: 80 }
+            periodSeconds: 10
+          resources: {{- toYaml .Values.frontend.resources | nindent 12 }}
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: frontend-nginx
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  labels: {{- include "guess.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.frontend.service.type }}
+  selector:
+    app: frontend
+  ports:
+    - port: 80
+      targetPort: 80
+      {{- if eq .Values.frontend.service.type "NodePort" }}
+      nodePort: {{ .Values.frontend.service.nodePort }}
+      {{- end }}
